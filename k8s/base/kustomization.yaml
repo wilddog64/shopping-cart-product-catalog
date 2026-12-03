@@ -36,4 +36,4 @@ configMapGenerator:
 images:
   - name: shopping-cart-product-catalog
     newName: ghcr.io/wilddog64/shopping-cart-product-catalog
-    newTag: sha-d5e3188ff01d952e3960606c79df065513bd5810
+    newTag: sha-83c1c0f443a2bc2b80505de2b4e4fedaa53445ef
