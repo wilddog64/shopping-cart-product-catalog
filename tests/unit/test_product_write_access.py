@@ -1,0 +1,161 @@
+"""Who may change products: the four write routes need the catalog admin role."""
+
+import time
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from jose import jwk, jwt
+
+from product_catalog import auth
+from product_catalog.database import get_db
+from product_catalog.main import app as real_app
+from product_catalog.messaging import get_event_publisher
+from product_catalog.routers import products
+
+ISSUER = "http://keycloak.test/realms/shopping-cart"
+PRODUCT = "/api/products/00000000-0000-0000-0000-000000000001"
+WRITES = [
+    ("POST", "/api/products", {"sku": "S-1", "name": "Mug", "price": "9.99", "category": "home"}),
+    ("PATCH", PRODUCT, {"price": "0.01"}),
+    ("DELETE", PRODUCT, None),
+    ("POST", f"{PRODUCT}/inventory", {"quantity_change": 5, "reason": "test"}),
+]
+WRITE_NAMES = ["create", "update", "delete", "inventory"]
+
+
+def pem(key: rsa.RSAPrivateKey) -> str:
+    return key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.TraditionalOpenSSL,
+        serialization.NoEncryption(),
+    ).decode()
+
+
+KEY = pem(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+OTHER_KEY = pem(rsa.generate_private_key(public_exponent=65537, key_size=2048))
+
+
+def bearer(key: str = KEY, expires_in: int = 600, **claims: object) -> dict[str, str]:
+    now = int(time.time())
+    payload = {"sub": "u1", "iss": ISSUER, "iat": now, "exp": now + expires_in, **claims}
+    token = jwt.encode(payload, key, algorithm="RS256", headers={"kid": "k1"})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def realm(*roles: str) -> dict[str, object]:
+    return {"realm_access": {"roles": list(roles)}}
+
+
+@pytest.fixture
+def shop(monkeypatch):
+    """The real product routes with real token checks. Only the database and the events are fakes."""
+
+    def build(oauth2_enabled: bool = True):
+        settings = SimpleNamespace(
+            oauth2_enabled=oauth2_enabled,
+            oauth2_issuer_uri=ISSUER,
+            oauth2_client_id="product-catalog",
+        )
+        monkeypatch.setattr(auth, "get_settings", lambda: settings)
+        oidc = auth.OIDCAuth()
+        public = jwk.construct(KEY, "RS256").public_key().to_dict()
+        oidc._jwks_cache = {"keys": [{**public, "kid": "k1"}]}
+
+        db, events = MagicMock(), MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = None
+        app = FastAPI()
+        app.include_router(products.router, prefix="/api/products")
+        app.dependency_overrides[get_db] = lambda: db
+        app.dependency_overrides[get_event_publisher] = lambda: events
+        app.dependency_overrides[auth.get_oidc_auth] = lambda: oidc
+        return SimpleNamespace(client=TestClient(app), db=db, events=events)
+
+    return build
+
+
+def assert_refused(world, response, status: int) -> None:
+    assert response.status_code == status, response.text
+    assert world.db.mock_calls == []
+    assert world.events.mock_calls == []
+
+
+@pytest.mark.parametrize(("method", "path", "body"), WRITES, ids=WRITE_NAMES)
+class TestWrites:
+    def test_without_a_token(self, shop, method, path, body):
+        world = shop()
+        assert_refused(world, world.client.request(method, path, json=body), 401)
+
+    @pytest.mark.parametrize(
+        "claims",
+        [
+            {},
+            realm("catalog-user"),
+            realm("order-admin", "admin"),
+            {"groups": ["/platform-developers"]},
+        ],
+        ids=["no role", "catalog-user", "other admins", "other group"],
+    )
+    def test_without_the_role(self, shop, method, path, body, claims):
+        world = shop()
+        response = world.client.request(method, path, json=body, headers=bearer(**claims))
+        assert_refused(world, response, 403)
+
+    @pytest.mark.parametrize(
+        "bad",
+        [{"key": OTHER_KEY}, {"expires_in": -60}, {"iss": "http://other.test"}],
+        ids=["wrong key", "expired", "wrong issuer"],
+    )
+    def test_with_a_bad_token(self, shop, method, path, body, bad):
+        world = shop()
+        headers = bearer(**bad, **realm("catalog-admin"))
+        assert_refused(world, world.client.request(method, path, json=body, headers=headers), 401)
+
+    @pytest.mark.parametrize(
+        "headers", [{}, bearer(**realm("catalog-admin"))], ids=["no token", "token"]
+    )
+    def test_with_login_switched_off(self, shop, method, path, body, headers):
+        """No login means no way to know who asks, so nobody may write."""
+        world = shop(oauth2_enabled=False)
+        assert_refused(world, world.client.request(method, path, json=body, headers=headers), 403)
+
+    def test_with_the_role(self, shop, method, path, body):
+        """The other side: the role opens the route, up to the database."""
+        world = shop()
+        if path == "/api/products":
+            world.db.query.return_value.filter.return_value.first.return_value = object()
+        response = world.client.request(
+            method, path, json=body, headers=bearer(**realm("catalog-admin"))
+        )
+        assert response.status_code == (409 if path == "/api/products" else 404), response.text
+        assert world.db.query.called
+
+
+@pytest.mark.parametrize("oauth2_enabled", [True, False])
+def test_reads_need_no_token(shop, oauth2_enabled):
+    world = shop(oauth2_enabled)
+    assert world.client.get(PRODUCT).status_code == 404
+    assert world.client.get("/api/products/sku/S-1").status_code == 404
+
+
+def test_each_writing_route_of_the_service_needs_the_role():
+    """A write route added later without the check fails here."""
+
+    def calls(dependant):
+        yield dependant.call
+        for inner in dependant.dependencies:
+            yield from calls(inner)
+
+    writing = [
+        route
+        for route in real_app.routes
+        if isinstance(route, APIRoute) and route.methods - {"GET", "HEAD", "OPTIONS"}
+    ]
+    assert len(writing) == len(WRITES)
+    for route in writing:
+        assert auth.require_catalog_admin in calls(route.dependant), f"{route.methods} {route.path}"

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Creating, changing and deleting products and changing their inventory needs a signed-in user with the `catalog-admin` or `platform-admin` role, as `docs/api/README.md` describes. With `OAUTH2_ENABLED=false` these four routes answer 403. Reading products is unchanged.
+
 ### Removed
 - `product-catalog-nodeport` Service removed (security).
 
