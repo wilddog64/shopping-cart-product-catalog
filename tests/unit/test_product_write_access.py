@@ -1,14 +1,15 @@
 """Who may change products: the four write routes need the catalog-admin role."""
 
+import re
 import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
+from uuid import UUID
 
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import FastAPI
-from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from jose import jwk, jwt
 
@@ -152,19 +153,21 @@ def test_reads_need_no_token(shop, oauth2_enabled):
     assert world.client.get("/api/products/sku/S-1").status_code == 404
 
 
-def test_each_writing_route_of_the_service_needs_the_role():
-    """A write route added later without the check fails here."""
-
-    def calls(dependant):
-        yield dependant.call
-        for inner in dependant.dependencies:
-            yield from calls(inner)
-
+def test_each_writing_route_of_the_service_needs_the_role(shop, monkeypatch):
+    """A write route added later without the check fails here. It asks the service, not FastAPI's route objects."""
+    world = shop()
+    monkeypatch.setattr(real_app, "dependency_overrides", world.client.app.dependency_overrides)
+    monkeypatch.setattr(real_app, "openapi_schema", None)
+    client = TestClient(real_app)
     writing = [
-        route
-        for route in real_app.routes
-        if isinstance(route, APIRoute) and route.methods - {"GET", "HEAD", "OPTIONS"}
+        (method.upper(), re.sub(r"\{[^}]*\}", str(UUID(int=1)), path))
+        for path, methods in real_app.openapi()["paths"].items()
+        for method in methods
+        if method not in ("get", "head", "options")
     ]
     assert len(writing) == len(WRITES)
-    for route in writing:
-        assert auth.require_catalog_write in calls(route.dependant), f"{route.methods} {route.path}"
+    for method, path in writing:
+        assert_refused(world, client.request(method, path), 401)
+        assert_refused(
+            world, client.request(method, path, headers=bearer(**realm("catalog-user"))), 403
+        )
