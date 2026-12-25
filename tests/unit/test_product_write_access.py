@@ -1,5 +1,9 @@
 """Who may change products: the four write routes need the catalog-admin role."""
 
+import base64
+import hashlib
+import hmac
+import json
 import re
 import time
 from types import SimpleNamespace
@@ -47,6 +51,31 @@ def bearer(key: str = KEY, expires_in: int = 600, **claims: object) -> dict[str,
     payload = {"sub": "u1", "iss": ISSUER, "iat": now, "exp": now + expires_in, **claims}
     token = jwt.encode(payload, key, algorithm="RS256", headers={"kid": "k1"})
     return {"Authorization": f"Bearer {token}"}
+
+
+def public_key_forms() -> dict[str, bytes]:
+    public = serialization.load_pem_private_key(KEY.encode(), None).public_key()
+    encoding, form = serialization.Encoding, serialization.PublicFormat
+    return {
+        "PEM": public.public_bytes(encoding.PEM, form.SubjectPublicKeyInfo),
+        "DER": public.public_bytes(encoding.DER, form.SubjectPublicKeyInfo),
+        "PKCS1 PEM": public.public_bytes(encoding.PEM, form.PKCS1),
+        "PKCS1 DER": public.public_bytes(encoding.DER, form.PKCS1),
+    }
+
+
+def unsigned_or_hmac(alg: str, secret: bytes) -> str:
+    """A catalog-admin token made by hand, because a library may refuse to make it."""
+
+    def part(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    now = int(time.time())
+    claims = {"sub": "u1", "iss": ISSUER, "iat": now, "exp": now + 600, **realm("catalog-admin")}
+    head = {"alg": alg, "typ": "JWT", "kid": "k1"}
+    signed = ".".join(part(json.dumps(x).encode()) for x in (head, claims))
+    mac = hmac.new(secret, signed.encode(), hashlib.sha256).digest() if alg == "HS256" else b""
+    return f"{signed}.{part(mac)}"
 
 
 def realm(*roles: str) -> dict[str, object]:
@@ -171,3 +200,33 @@ def test_each_writing_route_of_the_service_needs_the_role(shop, monkeypatch):
         assert_refused(
             world, client.request(method, path, headers=bearer(**realm("catalog-user"))), 403
         )
+
+
+@pytest.mark.parametrize("form", ["PEM", "DER", "PKCS1 PEM", "PKCS1 DER"])
+def test_the_public_key_is_no_shared_secret(shop, form):
+    """The key that checks tokens is public. A token signed with it as a password must not count."""
+    world = shop()
+    token = unsigned_or_hmac("HS256", public_key_forms()[form])
+    for method, path, body in WRITES:
+        response = world.client.request(
+            method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+        )
+        assert_refused(world, response, 401)
+
+
+def test_a_token_without_a_signature(shop):
+    world = shop()
+    token = unsigned_or_hmac("none", b"")
+    for method, path, body in WRITES:
+        response = world.client.request(
+            method, path, json=body, headers={"Authorization": f"Bearer {token}"}
+        )
+        assert_refused(world, response, 401)
+
+
+def test_the_hand_made_token_is_well_formed():
+    """Control for the two tests above: with its secret known, the token is valid."""
+    secret = b"known to both sides"
+    token = unsigned_or_hmac("HS256", secret)
+    claims = jwt.decode(token, secret.decode(), algorithms=["HS256"], issuer=ISSUER)
+    assert claims["realm_access"] == {"roles": ["catalog-admin"]}
