@@ -1,4 +1,4 @@
-"""Who may change products: the four write routes need the catalog admin role."""
+"""Who may change products: the four write routes need the catalog-admin role."""
 
 import time
 from types import SimpleNamespace
@@ -97,9 +97,18 @@ class TestWrites:
             {},
             realm("catalog-user"),
             realm("order-admin", "admin"),
-            {"groups": ["/platform-developers"]},
+            realm("platform-admin"),
+            {"groups": ["/catalog-admins"]},
+            {"groups": ["/platform-admins"]},
         ],
-        ids=["no role", "catalog-user", "other admins", "other group"],
+        ids=[
+            "no role",
+            "catalog-user",
+            "other admins",
+            "platform-admin",
+            "catalog group",
+            "platform group",
+        ],
     )
     def test_without_the_role(self, shop, method, path, body, claims):
         world = shop()
@@ -158,4 +167,4 @@ def test_each_writing_route_of_the_service_needs_the_role():
     ]
     assert len(writing) == len(WRITES)
     for route in writing:
-        assert auth.require_catalog_admin in calls(route.dependant), f"{route.methods} {route.path}"
+        assert auth.require_catalog_write in calls(route.dependant), f"{route.methods} {route.path}"

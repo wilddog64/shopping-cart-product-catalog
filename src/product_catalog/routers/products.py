@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from ..auth import require_catalog_admin
+from ..auth import require_catalog_write
 from ..database import get_db
 from ..messaging import ProductEventPublisher, get_event_publisher
 from ..models import Product
@@ -83,7 +83,7 @@ def get_product_by_sku(sku: str, db: Session = Depends(get_db)) -> ProductRespon
     "",
     response_model=ProductResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_catalog_admin)],
+    dependencies=[Depends(require_catalog_write)],
 )
 def create_product(product_in: ProductCreate, db: Session = Depends(get_db)) -> ProductResponse:
     """Create a new product."""
@@ -108,7 +108,7 @@ def create_product(product_in: ProductCreate, db: Session = Depends(get_db)) -> 
 @router.patch(
     "/{product_id}",
     response_model=ProductResponse,
-    dependencies=[Depends(require_catalog_admin)],
+    dependencies=[Depends(require_catalog_write)],
 )
 def update_product(
     product_id: UUID, product_in: ProductUpdate, db: Session = Depends(get_db)
@@ -133,7 +133,7 @@ def update_product(
 @router.delete(
     "/{product_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(require_catalog_admin)],
+    dependencies=[Depends(require_catalog_write)],
 )
 def delete_product(product_id: UUID, db: Session = Depends(get_db)) -> None:
     """Soft delete a product (sets is_active=False)."""
@@ -150,7 +150,7 @@ def delete_product(product_id: UUID, db: Session = Depends(get_db)) -> None:
 @router.post(
     "/{product_id}/inventory",
     response_model=ProductResponse,
-    dependencies=[Depends(require_catalog_admin)],
+    dependencies=[Depends(require_catalog_write)],
 )
 def update_inventory(
     product_id: UUID,
