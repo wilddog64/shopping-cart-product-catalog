@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from ..auth import require_catalog_write
 from ..database import get_db
 from ..messaging import ProductEventPublisher, get_event_publisher
 from ..models import Product
@@ -78,7 +79,12 @@ def get_product_by_sku(sku: str, db: Session = Depends(get_db)) -> ProductRespon
     return ProductResponse.model_validate(product)
 
 
-@router.post("", response_model=ProductResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "",
+    response_model=ProductResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_catalog_write)],
+)
 def create_product(product_in: ProductCreate, db: Session = Depends(get_db)) -> ProductResponse:
     """Create a new product."""
     # Check for duplicate SKU
@@ -99,7 +105,11 @@ def create_product(product_in: ProductCreate, db: Session = Depends(get_db)) -> 
     return ProductResponse.model_validate(product)
 
 
-@router.patch("/{product_id}", response_model=ProductResponse)
+@router.patch(
+    "/{product_id}",
+    response_model=ProductResponse,
+    dependencies=[Depends(require_catalog_write)],
+)
 def update_product(
     product_id: UUID, product_in: ProductUpdate, db: Session = Depends(get_db)
 ) -> ProductResponse:
@@ -120,7 +130,11 @@ def update_product(
     return ProductResponse.model_validate(product)
 
 
-@router.delete("/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/{product_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=[Depends(require_catalog_write)],
+)
 def delete_product(product_id: UUID, db: Session = Depends(get_db)) -> None:
     """Soft delete a product (sets is_active=False)."""
     product = db.query(Product).filter(Product.id == product_id).first()
@@ -133,7 +147,11 @@ def delete_product(product_id: UUID, db: Session = Depends(get_db)) -> None:
     logger.info("product_deleted", product_id=str(product.id))
 
 
-@router.post("/{product_id}/inventory", response_model=ProductResponse)
+@router.post(
+    "/{product_id}/inventory",
+    response_model=ProductResponse,
+    dependencies=[Depends(require_catalog_write)],
+)
 def update_inventory(
     product_id: UUID,
     inventory_update: InventoryUpdate,

@@ -280,6 +280,10 @@ def require_role(*roles: str):
     return check_roles
 
 
+# Writing to the catalog: this role only, no other admin role and no group.
+require_catalog_write = require_role("catalog-admin")
+
+
 def require_group(*groups: str):
     """Dependency that requires membership in specific groups."""
 

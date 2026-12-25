@@ -95,7 +95,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-**Required Role:** `catalog-admin` or `platform-admin`
+**Required Role:** `catalog-admin`
 
 **Request Body:**
 ```json
@@ -127,7 +127,7 @@ Content-Type: application/json
 Authorization: Bearer <token>
 ```
 
-**Required Role:** `catalog-admin` or `platform-admin`
+**Required Role:** `catalog-admin`
 
 **Request Body:**
 ```json
@@ -146,7 +146,7 @@ DELETE /api/v1/products/{product_id}
 Authorization: Bearer <token>
 ```
 
-**Required Role:** `catalog-admin` or `platform-admin`
+**Required Role:** `catalog-admin`
 
 **Response:** `204 No Content`
 
@@ -157,6 +157,8 @@ PATCH /api/v1/products/{product_id}/inventory
 Content-Type: application/json
 Authorization: Bearer <token>
 ```
+
+**Required Role:** `catalog-admin`
 
 **Request Body:**
 ```json
